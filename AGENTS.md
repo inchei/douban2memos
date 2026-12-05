@@ -8,8 +8,8 @@
 支持两种写入模式：
 
 - **API 模式**（`--api`，memos 运行中）：memos ≥ 0.30 用 `--user`+`--password`
-  调用 `/api/v1/auth/signin` 换取短期 token；memos < 0.30 用 `--token`（Access Token）。
-  `POST /api/v1/memos?memoId={uid}` 设置 uid 且幂等；请求体 `createTime` 保留豆瓣时间。
+  调用 `/api/auth/signin` 换取短期 token；memos < 0.30 用 `--token`（Access Token）。
+  `POST /api/memos?memoId={uid}` 设置 uid 且幂等；请求体 `createTime` 保留豆瓣时间。
 - **直写数据库**（`--db`）：直接插入 memos sqlite `memo` 表。
 
 豆瓣无公开 API，数据源沿用 douban-backup 的做法、全程无需登录：
@@ -64,7 +64,7 @@
   统一输出中文括注 `〔力荐〕` 式样（力荐5/推荐4/还行3/较差2/很差1）
 - 输出：默认只打印进度与汇总，`--verbose` 才逐条输出创建的 memo；`--dry-run` 始终打印预览内容
 - 卸载：`--delete` 删除 uid 以 `douban-` 开头的 memo 并重置状态文件（不访问豆瓣，只需 memos 连接参数；
-  API 模式 `DELETE /api/v1/memos/{uid}`，404 视为成功；直写库按 `uid + creator_id` 删除）
+  API 模式 `DELETE /api/memos/{uid}`，404 视为成功；直写库按 `uid + creator_id` 删除）
 - 增量：`state.json` 记 `last_updated_ts`（epoch 秒）；items 按 ts 降序，遇到 `ts <= 水印` 即
   `break`（后续更旧）；`--full` 或首次运行（水印为 0）走全量；`--dry-run` 不读/写 memos，也不保存状态；
   GitHub Actions 模式的 `state.json` 走 cache 不进仓库，首次可用 sync.yml 的 `watermark` 输入播种，

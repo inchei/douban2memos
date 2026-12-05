@@ -5,7 +5,7 @@
 # douban2memos
 
 ![Python](https://img.shields.io/badge/Python-%E2%89%A53.11-3776AB)
-[![Memos](https://img.shields.io/badge/Memos-%E2%89%A50.26.0-1E6D51)](https://github.com/usememos/memos)
+[![Memos](https://img.shields.io/badge/Memos-%E2%89%A526.10.0-1E6D51)](https://github.com/usememos/memos)
 
 把豆瓣「看过 / 读过 / 听过 / 玩过」且**带短评**的收藏导入 [Memos](https://github.com/usememos/memos)，
 memo 为纯文字，正文含状态词、条目名、短评、可选评分和豆瓣条目链接。
@@ -15,7 +15,10 @@ memo 为纯文字，正文含状态词、条目名、短评、可选评分和豆
 | 依赖 | 版本 |
 | --- | --- |
 | Python | ≥ 3.11 |
-| Memos | API 模式 ≥ 0.26.0；直写库 ≥ 0.22 |
+| Memos | API 模式 ≥ 26.10.0；直写库 ≥ 0.22 |
+
+> Memos ≤ 0.31.0 请用 [`memos-v1-final`](https://github.com/inchei/douban2memos/tree/memos-v1-final)
+> 分支，那是最后支持 API v1 的版本。
 
 ## 原理
 
@@ -84,7 +87,7 @@ python3 douban2memos.py --douban-user-id 你的豆瓣ID --db ~/.memos/memos.db -
 前提：memos 实例可从公网访问。使用 Cloudflare 时可出现 1010 错误，可选择配置 Security Rules 豁免
 
 ```
-(http.host eq "你的公网域名" and starts_with(http.request.uri.path, "/api/v1/memos"))
+(http.host eq "你的公网域名" and starts_with(http.request.uri.path, "/api/memos"))
 ```
 
 的 Browser Integrity Check 等方法使 Action 可访问。
