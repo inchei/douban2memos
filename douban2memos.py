@@ -251,8 +251,7 @@ def fetch_neodb_url(douban_url, neodb_base, timeout, verbose=False):
       302 已有条目（返回 {url: /api/...}，urllib 跟随后为 200 的条目 JSON）
       202 正在抓取，需等待 15 秒以上后重试；部分站点需 ~90 秒
       429 频繁请求；404/422 不支持或无条目
-    首次 202 后等待 15 秒重试一次，若仍未完成则退回原链接（NeoDB 后台仍在抓取，
-    下次同步即可命中）；429 同等待 15 秒后重试一次。
+    收到 202 后每隔 15 秒重试，最多等待 120 秒；仍未完成则使用原链接。
     """
     fetch_url = "{0}/api/catalog/fetch?url={1}".format(
         neodb_base.rstrip("/"), urllib.parse.quote(douban_url, safe=""))
@@ -267,8 +266,8 @@ def fetch_neodb_url(douban_url, neodb_base, timeout, verbose=False):
                 print("  NeoDB 转换超时（{}）：{} 仍未完成，退回豆瓣链接".format(douban_url, douban_url))
             return None
         try:
-            code, body = http_req(fetch_url, headers=headers, timeout=timeout)
-        except RuntimeError as e:
+            code, body = http_req(fetch_url, headers=headers, timeout=min(timeout, deadline - elapsed))
+        except (RuntimeError, TimeoutError) as e:
             if verbose:
                 print("  NeoDB 请求失败（{}）：{}，退回豆瓣链接".format(douban_url, e))
             return None
@@ -301,10 +300,6 @@ def fetch_neodb_url(douban_url, neodb_base, timeout, verbose=False):
                 return api_path
             return None
         if code == 202:
-            if attempt >= 1:
-                if verbose:
-                    print("  NeoDB 仍在抓取 {}，本次先保留豆瓣链接（后台抓取中，下次同步将重试）".format(douban_url))
-                return None
             if verbose:
                 print("  NeoDB 正在抓取 {}，15 秒后重试…".format(douban_url))
             remain = deadline - (time.monotonic() - start)
@@ -617,6 +612,14 @@ class APIWriter:
     def close(self):
         pass
 
+    def exists(self, uid):
+        code, body = self._request("GET", "/api/memos/" + urllib.parse.quote(uid, safe=""))
+        if code == 200:
+            return True
+        if code == 404:
+            return False
+        raise RuntimeError("查询 memo 是否存在失败（HTTP {0}）：{1}".format(code, truncate(body.decode("utf-8", "replace"), 200)))
+
     def _creator_filter(self):
         user = (self.user or "").strip()
         if not user:
@@ -748,6 +751,9 @@ class DBWriter:
         rows = self.conn.execute("SELECT uid FROM memo").fetchall()
         return set(r[0] for r in rows if r[0])
 
+    def exists(self, uid):
+        return self.conn.execute("SELECT 1 FROM memo WHERE uid = ?", (uid,)).fetchone() is not None
+
     def list_existing_contents(self):
         rows = self.conn.execute("SELECT uid, content FROM memo").fetchall()
         return {r[0]: r[1] or "" for r in rows if r[0]}
@@ -795,7 +801,7 @@ class DBWriter:
         self.conn.close()
 
 
-def open_writer(cfg, timeout):
+def open_writer(cfg, timeout, list_existing=True):
     if cfg["api"]:
         if cfg["token"]:
             writer = APIWriter(cfg["api"].rstrip("/"), cfg["token"], cfg["user"])
@@ -806,12 +812,16 @@ def open_writer(cfg, timeout):
         if cfg.get("tag") and not cfg.get("tag_in_content", True):
             print("提示：Memos API 的标签从正文提取，API 模式下 --no-tag-in-content 不会写入标签")
         writer.set_timeout(timeout)
+        if not list_existing:
+            return writer, set()
         if cfg.get("neodb"):
             existing = writer.list_existing_contents()
         else:
             existing = writer.list_existing_uids()
         return writer, existing
     writer = DBWriter(cfg["db"], cfg["user"])
+    if not list_existing:
+        return writer, set()
     try:
         if cfg.get("neodb"):
             existing = writer.list_existing_contents()
@@ -856,24 +866,21 @@ def sync(cfg):
     items.sort(key=lambda it: it["ts"], reverse=True)
 
     state = load_state(cfg.get("state") or "")
-    neodb_mode = bool(cfg.get("neodb"))
-    incremental = (not cfg.get("full")) and state["last_updated_ts"] > 0 and not neodb_mode
+    incremental = (not cfg.get("full")) and state["last_updated_ts"] > 0
     if incremental:
         print("增量模式：跳过时间戳 <= {} 的旧条目（--full 强制全量）".format(fmt_ts(state["last_updated_ts"], tz if import_paths else None)))
-    elif neodb_mode and not cfg.get("full") and state["last_updated_ts"] > 0:
-        print("全量模式：--neodb 已启用，对已存在 memo 进行链接补齐（忽略增量水印）")
     else:
         print("全量模式：首次运行或无有效状态，处理本次抓取的全部条目")
 
     writer = None
     existing = set()
     if not cfg.get("dry_run"):
-        writer, existing = open_writer(cfg, timeout)
+        writer, existing = open_writer(cfg, timeout, list_existing=False)
         close_after = True
     else:
         close_after = False
 
-    created = skipped = updated = total = 0
+    created = skipped = total = 0
     max_ts = 0
     success_max_ts = state["last_updated_ts"]
     has_error = False
@@ -887,23 +894,23 @@ def sync(cfg):
             if incremental and ts <= state["last_updated_ts"]:
                 break
             uid = it["uid"]
+            if not cfg.get("dry_run"):
+                try:
+                    if writer.exists(uid):
+                        skipped += 1
+                        if ts > success_max_ts:
+                            success_max_ts = ts
+                        continue
+                except Exception as e:
+                    print("  查询 {} 失败：{}".format(uid, e))
+                    has_error = True
+                    continue
             link = it.get("link") or ""
             content = it["content"]
             neodb_url = None
             if cfg.get("neodb") and link:
                 neodb_base = cfg.get("neodb_base") or DEFAULT_NEODB_BASE
-                skip_neodb_fetch = False
-                if uid in existing and isinstance(existing, dict):
-                    old_for_check = existing.get(uid) or ""
-                    nb_host = urllib.parse.urlsplit(neodb_base).hostname or ""
-                    if nb_host and nb_host in old_for_check:
-                        skip_neodb_fetch = True
-                    elif "neodb" in old_for_check.lower():
-                        skip_neodb_fetch = True
-                if skip_neodb_fetch:
-                    neodb_url = None
-                    neodb_cache[link] = None
-                elif link in neodb_cache:
+                if link in neodb_cache:
                     neodb_url = neodb_cache[link]
                 else:
                     neodb_url = fetch_neodb_url(link, neodb_base, timeout, verbose=cfg.get("verbose"))
@@ -917,32 +924,6 @@ def sync(cfg):
                     content += "\n#" + cfg.get("tag")
                 print("  [dry-run] {}\n{}\n".format(uid, content))
                 created += 1
-                if ts > success_max_ts:
-                    success_max_ts = ts
-                continue
-            if uid in existing:
-                if cfg.get("neodb") and neodb_url and isinstance(existing, dict):
-                    old_content = existing.get(uid) or ""
-                    tag = cfg.get("tag") or ""
-                    tag_in_content = cfg.get("tag_in_content", True)
-                    expected = content + ("\n#" + tag if tag and tag_in_content else "")
-                    if old_content != expected and neodb_url not in old_content:
-                        if "douban.com" in old_content or "/subject" in old_content:
-                            try:
-                                writer.update(uid, content, visibility_value(cfg.get("visibility")), tag, tag_in_content)
-                            except Exception as e:
-                                print("  更新 {} 失败：{}".format(uid, e))
-                                has_error = True
-                                if ts > success_max_ts:
-                                    success_max_ts = ts
-                                continue
-                            if cfg.get("verbose"):
-                                print("  已更新 {}：{} douban -> neodb".format(uid, it.get("title") or ""))
-                            updated += 1
-                            if ts > success_max_ts:
-                                success_max_ts = ts
-                            continue
-                skipped += 1
                 if ts > success_max_ts:
                     success_max_ts = ts
                 continue
@@ -976,10 +957,7 @@ def sync(cfg):
         print("本次同步存在 memos 写入失败，未更新增量状态文件（下次将重试）")
 
     action = "dry-run 待创建" if cfg.get("dry_run") else "创建"
-    if updated:
-        print("\n完成：扫描 {} 条，{} {} 条，更新 {} 条，跳过 {} 条".format(total, action, created, updated, skipped))
-    else:
-        print("\n完成：扫描 {} 条，{} {} 条，跳过 {} 条".format(total, action, created, skipped))
+    print("\n完成：扫描 {} 条，{} {} 条，跳过 {} 条".format(total, action, created, skipped))
     return 0
 
 

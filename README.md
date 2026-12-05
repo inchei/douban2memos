@@ -28,7 +28,7 @@ memo 为纯文字，正文含状态词、条目名、短评、可选评分和豆
   无短评或想看/在读等非完成态一律跳过
 - memo 正文：`读过《卡拉马佐夫兄弟》：……〔力荐〕` + 豆瓣条目链接（默认 `https://movie.douban.com/subject/...` 等；
   `--neodb` 可将链接转为 NeoDB 链接，通过 `GET {neodb_base}/api/catalog/fetch?url={豆瓣条目链接}` 查询，命中则显示
-  `https://neodb.social/book/...` 等，202 等待 15 秒重试一次、429 限流，首次未完成则保留原链接并下次重试；链接后追加空行以触发 Memos 预览）
+  `https://neodb.social/book/...` 等；202 每隔 15 秒重试、最多等待 120 秒，仍未完成则保留原链接，不会回头更新已导入的 memo；链接后追加空行以触发 Memos 预览）
 - 每条 memo 以 `uid = douban-{条目id}` 幂等，重复运行不产生重复 memo
 - 时间用 RSS 的 pubDate / CSV 的打分日期写入 `createTime`/`created_ts`，保留原始时间
 - 标签 `--tag` 默认以 `#tag` 追加到正文并同时显式传入（API: `tags`，直写库: `payload.tags`，双写确保标签生效）；
